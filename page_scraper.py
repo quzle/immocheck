@@ -52,9 +52,29 @@ async def extract_listing_details(page: Page, url: str) -> dict:
         return {}
 
 
+# German number: '1.271,49', '56,5' or '950'. Group 1 is the whole part.
+_NUMBER = r'(\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?'
+
+
+def _parse_amount(text: str, unit: str) -> int:
+    """Parse the first German number followed by `unit` ('1.271,49 €' -> 1271), or 0."""
+    match = re.search(_NUMBER + r'\s*' + unit, text)
+    return int(match.group(1).replace('.', '')) if match else 0
+
+
 def extract_warmmiete(soup: BeautifulSoup) -> int:
     """Extract warm rent price from page."""
     try:
+        # The cost table lists the total rent (Gesamtmiete), or ImmoScout24's own
+        # estimate if the landlord gave none. Read it first: the headline price
+        # further down is often only the cold rent.
+        for selector in ('dd.is24qa-gesamtmiete', 'dd.is24qa-geschaetzte-gesamtmiete'):
+            total_el = soup.select_one(selector)
+            if total_el:
+                total = _parse_amount(total_el.get_text(' ', strip=True), '€')
+                if total:
+                    return total
+
         # Try to find price using ImmoScout24 specific selectors first
         price_selectors = [
             ('div.is24qa-warmmiete-main span.is24-preis-value', 'Warmmiete via data-qa'),
@@ -69,10 +89,8 @@ def extract_warmmiete(soup: BeautifulSoup) -> int:
                 if elements:
                     for element in elements:
                         price_text = element.get_text(strip=True)
-                        match = re.search(r'(\d+(?:\.\d+)?)\s*€', price_text)
-                        if match:
-                            price_str = match.group(1).replace('.', '').replace(',', '')
-                            price = int(float(price_str))
+                        price = _parse_amount(price_text, '€')
+                        if price:
                             logger.debug(f"Extracted price ({description}): €{price}")
                             return price
             except Exception:
@@ -86,12 +104,7 @@ def extract_warmmiete(soup: BeautifulSoup) -> int:
             return int(float(price_str))
 
         # Last resort: look for any price pattern
-        match = re.search(r'(\d+(?:\.\d+)?)\s*€', text)
-        if match:
-            price_str = match.group(1).replace('.', '').replace(',', '')
-            return int(float(price_str))
-
-        return 0
+        return _parse_amount(text, '€')
     except Exception as e:
         logger.warning(f"Could not extract Warmmiete: {e}")
         return 0
@@ -141,12 +154,19 @@ def extract_location(soup: BeautifulSoup) -> str:
 
 
 def extract_rooms(soup: BeautifulSoup) -> int:
-    """Extract number of rooms from page."""
+    """Extract number of rooms from page. Half rooms are rounded down (2,5 -> 2)."""
     try:
+        # The details table lists the exact number
+        rooms_el = soup.select_one('dd.is24qa-zimmer')
+        if rooms_el:
+            match = re.search(r'\d+', rooms_el.get_text(' ', strip=True))
+            if match:
+                return int(match.group(0))
+
         text = soup.get_text()
 
-        # Look for room patterns: "2-Zimmer", "2 Zimmer", "2Z"
-        match = re.search(r'(\d+)\s*(?:\-)?Zimmer', text, re.IGNORECASE)
+        # Look for room patterns: "2-Zimmer", "2 Zimmer", "2,5 Zimmer"
+        match = re.search(r'(\d+)(?:[,.]\d+)?\s*-?Zimmer', text, re.IGNORECASE)
         if match:
             return int(match.group(1))
 
@@ -159,29 +179,28 @@ def extract_rooms(soup: BeautifulSoup) -> int:
 def extract_size(soup: BeautifulSoup) -> int:
     """Extract property size in square meters from page."""
     try:
+        # The details table lists the living area on current ImmoScout24 pages
+        area_el = soup.select_one('dd.is24qa-wohnflaeche-ca')
+        if area_el:
+            size = _parse_amount(area_el.get_text(' ', strip=True), 'm²')
+            if size:
+                return size
+
         # Try to find size using ImmoScout24 specific selector first
         size_div = soup.find('div', {'class': lambda x: x and 'is24qa-flaeche-main' in x})
         if size_div:
-            text = size_div.get_text(strip=True)
-            match = re.search(r'(\d+(?:\.\d+)?)\s*m²', text, re.IGNORECASE)
-            if match:
-                size_str = match.group(1).replace('.', '').replace(',', '')
-                return int(float(size_str))
+            size = _parse_amount(size_div.get_text(strip=True), 'm²')
+            if size:
+                return size
 
         # Fallback: Look for size pattern in full text
         text = soup.get_text()
-        match = re.search(r'(?:Fläche|Größe|Size)[:\s]*(\d+(?:\.\d+)?)\s*m²', text, re.IGNORECASE)
+        match = re.search(r'(?:Fläche|Größe|Size)[:\s]*' + _NUMBER + r'\s*m²', text, re.IGNORECASE)
         if match:
-            size_str = match.group(1).replace('.', '').replace(',', '')
-            return int(float(size_str))
+            return int(match.group(1).replace('.', ''))
 
         # Last resort: Look for any m² pattern
-        match = re.search(r'(\d+(?:\.\d+)?)\s*m²', text, re.IGNORECASE)
-        if match:
-            size_str = match.group(1).replace('.', '').replace(',', '')
-            return int(float(size_str))
-
-        return 0
+        return _parse_amount(text, 'm²')
     except Exception as e:
         logger.warning(f"Could not extract property size: {e}")
         return 0

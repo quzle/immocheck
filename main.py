@@ -6,10 +6,10 @@ from datetime import datetime
 from typing import Optional
 from pathlib import Path
 
-from config import POLL_INTERVAL, FORCE_EMAIL_FALLBACK, LLM_CONCURRENCY, MIN_IMAGES, MAX_WARMMIETE, ENABLE_TRANSLATION, TRANSLATION_TARGET_LANGUAGE, validate_config
+from config import POLL_INTERVAL, FORCE_EMAIL_FALLBACK, LLM_CONCURRENCY, MIN_IMAGES, MAX_WARMMIETE, ALLOWED_POSTCODES, MIN_SIZE_SQM, RENTER_PROFILE_FILE, ENABLE_TRANSLATION, TRANSLATION_TARGET_LANGUAGE, validate_config
 from email_ingestion import fetch_unread_emails, mark_emails_read
 from email_parser import parse_alert_email
-from listing_filters import apply_email_prefilter, check_availability_duration
+from listing_filters import apply_email_prefilter, check_area_and_size, check_availability_duration
 from page_scraper import extract_listing_details
 from wg_gesucht_scraper import extract_wg_gesucht_listing
 from immobilie1_scraper import extract_immobilie1_listing
@@ -391,6 +391,19 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
                 "expose_id": expose_id,
             }
 
+        # Check postcode and size (both optional, see config.py)
+        area_passed, area_reason = check_area_and_size(full_listing, ALLOWED_POSTCODES, MIN_SIZE_SQM)
+        if not area_passed:
+            logger.info(f"[REJECT_AREA] Listing {expose_id}: {area_reason}")
+            mark_processed(expose_id, "REJECTED_AREA", reason=area_reason)
+            log_listing_action(expose_id, url, f"REJECTED: {area_reason}", "N/A", "N/A", "N/A")
+            return {
+                "processed": True,
+                "approved": False,
+                "reason": area_reason,
+                "expose_id": expose_id,
+            }
+
         # Check availability duration for WG-Gesucht (reject if <= 2 years)
         availability_passed, availability_reason = check_availability_duration(full_listing)
         if not availability_passed:
@@ -757,7 +770,7 @@ async def main_loop():
 
     # Load profile and template
     try:
-        profile = load_text_file(ensure_working_file("templates/renter_profile.txt"))
+        profile = load_text_file(ensure_working_file(RENTER_PROFILE_FILE))
         template = load_text_file(ensure_working_file("templates/application_template.txt"))
     except Exception as e:
         logger.error(f"Failed to load profile or template: {e}")

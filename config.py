@@ -5,6 +5,12 @@ from dotenv import load_dotenv
 # To use a custom file: DOTENV_FILE=.env.profile2 python main.py
 load_dotenv(os.getenv('DOTENV_FILE', '.env.local'), override=True)
 
+
+def _int_env(name: str, default: int) -> int:
+    """Read an integer setting. A missing or empty value means the default."""
+    return int(os.getenv(name, '').strip() or default)
+
+
 # IMAP Settings
 IMAP_HOST = os.getenv('IMAP_SERVER', 'imap.gmail.com')
 IMAP_USER = os.getenv('IMAP_EMAIL')
@@ -16,9 +22,12 @@ LLM_PROVIDER = os.getenv('LLM_PROVIDER', 'gemini')
 MOCK_LLM = os.getenv('MOCK_LLM', 'false').lower() == 'true'
 
 # LLM Model Selection
-# For Anthropic: claude-3-5-haiku-20241022, claude-3-5-sonnet-20241022, claude-opus-4-1
-# For Gemini: gemini-2.0-flash
-LLM_MODEL = os.getenv('LLM_MODEL', 'claude-3-5-sonnet-20241022')
+# If LLM_MODEL is not set, use the provider's default. (Ollama uses OLLAMA_MODEL.)
+_DEFAULT_MODELS = {
+    'anthropic': 'claude-haiku-4-5-20251001',
+    'gemini': 'gemini-3.1-flash-lite',
+}
+LLM_MODEL = os.getenv('LLM_MODEL') or _DEFAULT_MODELS.get(LLM_PROVIDER.lower(), '')
 
 # Try to get the API key based on the provider
 if LLM_PROVIDER.lower() == 'anthropic':
@@ -59,6 +68,20 @@ LLM_CONCURRENCY = int(os.getenv('LLM_CONCURRENCY', '1'))
 CHROME_USER_DATA_DIR = os.getenv('CHROME_USER_DATA_DIR')
 MAX_WARMMIETE = int(os.getenv('MAX_WARMMIETE', '2000'))
 MIN_IMAGES = int(os.getenv('MIN_IMAGES', '2'))
+
+# Optional area/size filters. Empty or 0 = disabled.
+ALLOWED_POSTCODES = [p.strip() for p in os.getenv('ALLOWED_POSTCODES', '').split(',') if p.strip()]
+MIN_SIZE_SQM = _int_env('MIN_SIZE_SQM', 0)
+
+# Unread alert emails older than this many days are marked as read without being
+# processed (0 = no age limit).
+EMAIL_MAX_AGE_DAYS = _int_env('EMAIL_MAX_AGE_DAYS', 14)
+
+# Ideal move-in, counted in days from today (0 = use the fixed date in llm_evaluator.py).
+MOVE_IN_LEAD_DAYS = _int_env('MOVE_IN_LEAD_DAYS', 0)
+
+# Tenant profile used for evaluation and drafting.
+RENTER_PROFILE_FILE = os.getenv('RENTER_PROFILE_FILE') or 'templates/renter_profile.txt'
 
 # Location scoring (optional) — injected into the scoring prompt so no personal
 # location data needs to live in templates/prompts.json

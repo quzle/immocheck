@@ -201,6 +201,11 @@ The wizard sets the common ones for you. To change any setting later, edit `.env
 | `POLL_INTERVAL` | `300` | Seconds between Gmail checks |
 | `MAX_WARMMIETE` | `1500` | Maximum warm rent budget (€) |
 | `MIN_IMAGES` | `2` | Minimum images required per listing |
+| `EMAIL_MAX_AGE_DAYS` | `14` | Unread alert emails older than this many days are marked as read and never processed (`0` = no limit) |
+| `ALLOWED_POSTCODES` | *(empty)* | Comma-separated postcodes; listings elsewhere are rejected (empty = off) |
+| `MIN_SIZE_SQM` | `0` | Minimum living area in m² (`0` = off) |
+| `MOVE_IN_LEAD_DAYS` | `0` | Ideal move-in date, in days from today, for the availability score (`0` = the fixed date in `llm_evaluator.py`) |
+| `RENTER_PROFILE_FILE` | `templates/renter_profile.txt` | Tenant profile to use, e.g. one per `.env` profile |
 | `LLM_PROVIDER` | `gemini` | LLM backend: `anthropic`, `gemini`, or `ollama` |
 | `FORCE_EMAIL_FALLBACK` | `true` | Skip browser auto-submission; queue + email every application for manual submission |
 | `DRY_RUN` | `true` | Only affects the browser path (`FORCE_EMAIL_FALLBACK=false`): skip the final submit click. Does not disable fallback emails |
@@ -243,6 +248,7 @@ tests/
 
 | Tag | Meaning |
 |---|---|
+| `[SKIP_OLD]` | Alert emails past the age limit, marked as read |
 | `[QUEUE]` | Task queued |
 | `[LOAD]` | Page load started |
 | `[EXTRACT]` | Extracting listing details |
@@ -251,6 +257,7 @@ tests/
 | `[SUBMIT]` | Submitting application |
 | `[APPROVE]` | Submitted successfully |
 | `[REJECT_FILTER]` | Rejected by blocklist/price/images |
+| `[REJECT_AREA]` | Rejected by postcode or minimum size |
 | `[REJECT_LLM]` | Rejected by LLM evaluation |
 | `[ERROR]` | Error — see log for details |
 

@@ -52,6 +52,25 @@ def apply_email_prefilter(listing: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def check_area_and_size(listing: dict, allowed_postcodes: list[str], min_size_sqm: int) -> tuple[bool, str]:
+    """
+    Check the listing's postcode and size. An empty postcode list or a minimum
+    size of 0 disables that check. Listings whose postcode or size is unknown pass,
+    so that a parsing gap doesn't hide a good flat.
+    Returns (True, "") if listing passes, or (False, "reason") if rejected.
+    """
+    if allowed_postcodes:
+        match = re.search(r'\b\d{5}\b', listing.get('location') or '')
+        if match and match.group(0) not in allowed_postcodes:
+            return False, f"Outside search area: {match.group(0)}"
+
+    size = listing.get('size_sqm') or 0
+    if min_size_sqm and 0 < size < min_size_sqm:
+        return False, f"Too small: {size} m² < {min_size_sqm} m²"
+
+    return True, ""
+
+
 def check_availability_duration(listing: dict) -> tuple[bool, str]:
     """
     Check WG-Gesucht availability duration: reject if <= 2 years.

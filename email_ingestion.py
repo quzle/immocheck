@@ -3,16 +3,57 @@ import email
 from email import policy
 from email.parser import BytesParser
 import ssl
+from datetime import date, timedelta
 import logging
 import config
 
 logger = logging.getLogger(__name__)
+
+# IMAP needs English month names, whatever the system language is.
+_IMAP_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+
+def _imap_date(day: date) -> str:
+    """Format a date for an IMAP search, e.g. 05-Dec-2026."""
+    return f'{day.day:02d}-{_IMAP_MONTHS[day.month - 1]}-{day.year}'
+
+
+def _search_uids(mail: imaplib.IMAP4, criteria: str) -> list[str]:
+    """Return the UIDs matching an IMAP search in the selected folder."""
+    status, data = mail.uid('SEARCH', None, criteria)
+    if status != 'OK':
+        raise imaplib.IMAP4.error(f"search {criteria} failed: {data}")
+    return data[0].decode().split() if data and data[0] else []
+
+
+def _mark_seen(mail: imaplib.IMAP4, uids: list[str]) -> None:
+    """Mark emails in the selected folder as read, in batches."""
+    for i in range(0, len(uids), 200):
+        status, data = mail.uid('STORE', ','.join(uids[i:i + 200]), '+FLAGS', '(\\Seen)')
+        if status != 'OK':
+            raise imaplib.IMAP4.error(f"marking as read failed: {data}")
+
+
+def _skip_old_emails(mail: imaplib.IMAP4, folder_name: str, cutoff: date) -> None:
+    """Mark unread emails received before `cutoff` as read, without processing them."""
+    try:
+        old_uids = _search_uids(mail, f'(UNSEEN BEFORE {_imap_date(cutoff)})')
+        if old_uids:
+            _mark_seen(mail, old_uids)
+            logger.info(f"[SKIP_OLD] Marked {len(old_uids)} email(s) from before {cutoff} as read in {folder_name}")
+    except imaplib.IMAP4.abort:
+        raise  # connection lost
+    except imaplib.IMAP4.error as e:
+        logger.warning(f"Could not mark old emails as read in {folder_name}: {e}")
+
 
 def fetch_unread_emails() -> list[tuple[email.message.Message, str, str, str]]:
     """
     Connects to Gmail via IMAP, fetches unread emails from configured folders,
     and returns a list of (parsed email message, source platform, IMAP UID, folder name) tuples.
     Supports ImmoScout24, WG-Gesucht, and immobilie1 alert folders.
+    Emails older than EMAIL_MAX_AGE_DAYS are marked as read and not returned. The
+    returned ones stay unread until mark_emails_read() is called.
     Returns: list of (email.message.Message, str, str, str) where:
       - email.message.Message: parsed email
       - str (source): 'immoscout24', 'wggesucht', or 'immobilie1'
@@ -49,29 +90,32 @@ def fetch_unread_emails() -> list[tuple[email.message.Message, str, str, str]]:
                 logger.warning(f"Could not select folder {folder_name}: {data}")
                 continue
 
-            # Search for UNSEEN messages
-            status, messages = mail.search(None, 'UNSEEN')
-            if status != 'OK':
-                logger.warning(f"Error searching for UNSEEN messages in {folder_name}: {messages}")
+            criteria = 'UNSEEN'
+            if config.EMAIL_MAX_AGE_DAYS > 0:
+                cutoff = date.today() - timedelta(days=config.EMAIL_MAX_AGE_DAYS)
+                _skip_old_emails(mail, folder_name, cutoff)
+                criteria = f'(UNSEEN SINCE {_imap_date(cutoff)})'
+
+            try:
+                uids = _search_uids(mail, criteria)
+            except imaplib.IMAP4.abort:
+                raise  # connection lost
+            except imaplib.IMAP4.error as e:
+                logger.warning(f"Error searching for unread messages in {folder_name}: {e}")
                 continue
+            logger.info(f"Found {len(uids)} unread email(s) in {folder_name} ({source}).")
 
-            message_ids = messages[0].split()
-            logger.info(f"Found {len(message_ids)} unread email(s) in {folder_name} ({source}).")
-
-            for num in message_ids:
-                # Decode message ID if it's bytes
-                if isinstance(num, bytes):
-                    num = num.decode('utf-8')
-
-                # Fetch the email data
-                status, data = mail.fetch(num, '(RFC822)')
-                if status != 'OK':
-                    logger.warning(f"Failed to fetch message ID {num} from {folder_name}")
+            for uid in uids:
+                # PEEK leaves the email unread, so it isn't lost if the bot stops
+                # before the listings in it have been processed.
+                status, data = mail.uid('FETCH', uid, '(BODY.PEEK[])')
+                if status != 'OK' or not data or not isinstance(data[0], tuple):
+                    logger.warning(f"Failed to fetch message UID {uid} from {folder_name}")
                     continue
 
                 # Parse the email content
                 msg = BytesParser(policy=policy.default).parsebytes(data[0][1])
-                emails.append((msg, source, num, folder_name))
+                emails.append((msg, source, uid, folder_name))
 
         mail.logout()
         return emails
@@ -90,8 +134,7 @@ def mark_emails_read(uids_by_folder: dict[str, list[str]]) -> None:
         mail.login(config.IMAP_USER, config.IMAP_PASS)
         for folder, uids in uids_by_folder.items():
             mail.select(folder)
-            for uid in uids:
-                mail.store(uid, '+FLAGS', '\\Seen')
+            _mark_seen(mail, uids)
             logger.info(f"Marked {len(uids)} email(s) as read in {folder}")
         mail.logout()
     except Exception as e:

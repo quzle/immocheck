@@ -144,7 +144,7 @@ def get_statistics() -> dict:
     processed = state.get("processed", {})
 
     approved_count = sum(1 for item in processed.values() if item.get("decision") == "APPROVE")
-    rejected_count = sum(1 for item in processed.values() if item.get("decision") == "REJECT")
+    rejected_count = sum(1 for item in processed.values() if item.get("decision", "").startswith("REJECT"))
 
     playwright_count = sum(1 for item in processed.values() if item.get("submission_method") == "playwright")
     email_fallback_count = sum(1 for item in processed.values() if item.get("submission_method") == "email_fallback")

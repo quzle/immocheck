@@ -1,13 +1,14 @@
 # Real credentials — copy .env.example to .env.local and fill in your values
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Personal templates — copy the .example files and fill in your details
 templates/renter_profile.txt
 templates/application_template.txt
 templates/application_template_verbose.txt
 templates/applicant_form.json
+templates/*.local.txt
 
 # Runtime outputs (logs, submitted apps, scraped HTML)
 outputs/

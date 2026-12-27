@@ -2,8 +2,8 @@ import logging
 import json
 import re
 from pathlib import Path
-from datetime import datetime, date
-from config import LLM_API_KEY, LLM_PROVIDER, MOCK_LLM, MAX_WARMMIETE, LLM_MODEL, OFFICE_LOCATION, TRANSIT_LINES
+from datetime import datetime, date, timedelta
+from config import LLM_API_KEY, LLM_PROVIDER, MOCK_LLM, MAX_WARMMIETE, LLM_MODEL, OFFICE_LOCATION, TRANSIT_LINES, MOVE_IN_LEAD_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -399,8 +399,15 @@ _LEASE_END = date(2026, 8, 31)
 _OPTIMAL_DATE = date(2026, 8, 17)   # 14 days before lease end
 
 
+def _optimal_date() -> date:
+    """Ideal move-in date: a rolling date if MOVE_IN_LEAD_DAYS is set, else the fixed one."""
+    if MOVE_IN_LEAD_DAYS > 0:
+        return date.today() + timedelta(days=MOVE_IN_LEAD_DAYS)
+    return _OPTIMAL_DATE
+
+
 def _score_availability(availability_str: str) -> tuple[float, str]:
-    """Score 0-5 based on how close the start date is to the optimal move-in date (Aug 17, 2026)."""
+    """Score 0-5 based on how close the start date is to the optimal move-in date."""
     if not availability_str:
         return 2.5, "No date provided"
 
@@ -418,7 +425,7 @@ def _score_availability(availability_str: str) -> tuple[float, str]:
         else:
             return 2.5, f"Unparseable date: {raw}"
 
-    days_from_optimal = (avail - _OPTIMAL_DATE).days
+    days_from_optimal = (avail - _optimal_date()).days
     abs_days = abs(days_from_optimal)
 
     if abs_days <= 7:
