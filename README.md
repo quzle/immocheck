@@ -222,6 +222,7 @@ setup.py                      One-command setup wizard (venv, deps, config)
 .env.example                  Config template (the wizard writes .env.local from it)
 ImmoCheck.command             Launcher script (macOS)
 ImmoCheck.bat                 Launcher script (Windows)
+linux/                        Always-on service for Debian (install.sh, session.sh)
 templates/
   *.example.txt / .json       Templates to copy and fill in (committed)
   renter_profile.txt              Your tenant profile (gitignored; from .example)
@@ -250,7 +251,7 @@ tests/
 | Tag | Meaning |
 |---|---|
 | `[SKIP_OLD]` | Alert emails past the age limit, marked as read |
-| `[RETRY_QUEUE]` | Trying a listing again after a CAPTCHA or LLM error |
+| `[RETRY_QUEUE]` | Trying a listing again after a CAPTCHA, page or LLM error |
 | `[QUEUE]` | Task queued |
 | `[LOAD]` | Page load started |
 | `[EXTRACT]` | Extracting listing details |
@@ -300,6 +301,31 @@ copy .env.local .env.profile2
 # edit .env.profile2
 $env:DOTENV_FILE=".env.profile2"; python main.py
 ```
+
+**Always-on Linux machine**
+
+An old laptop or tablet with 2 GB of RAM is enough. Install Debian without a desktop
+environment, but with the SSH server, then as your normal user (who needs `sudo`):
+
+```bash
+sudo apt install git
+git clone https://github.com/quzle/immocheck.git && cd immocheck
+# copy your .env.local, templates/*.txt and (to keep your history) data/*.json here
+./linux/install.sh               # or: ./linux/install.sh .env.profile2
+sudo reboot
+```
+
+ImmoCheck then starts on boot and restarts if it stops. The browser opens on the machine's
+own screen, because ImmoScout24 blocks headless browsers. The screen turns off after two
+minutes, and the machine no longer goes to sleep. Keep `PLAYWRIGHT_HEADLESS=false`.
+
+```bash
+journalctl -u immocheck -f       # watch the log
+sudo systemctl stop immocheck    # stop (start / restart work too)
+git pull && ./linux/install.sh && sudo systemctl restart immocheck   # update; repeat your env file if you gave one
+```
+
+Don't run it on two machines at once: they would read the same emails.
 
 **Local LLM with Ollama**
 ```bash

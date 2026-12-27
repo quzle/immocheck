@@ -17,6 +17,7 @@ CAPTCHA_RETRY_INTERVAL_MINUTES = 60
 # 10 retries of a service problem cover an outage of about a day.
 MAX_API_RETRIES = 10
 MAX_PARSE_RETRIES = 3
+MAX_PAGE_RETRIES = 5  # page didn't load or couldn't be read; same waiting times
 LLM_RETRY_BASE_MINUTES = 15
 LLM_RETRY_MAX_MINUTES = 240
 
@@ -208,7 +209,7 @@ def _save_failures(failures: dict) -> bool:
 def track_failure(expose_id: str, url: str, error_type: str, error_msg: str) -> bool:
     """
     Track a listing failure.
-    error_type: 'api_error', 'parse_error' or 'captcha'. The retry count restarts
+    error_type: 'api_error', 'parse_error', 'page_error' or 'captcha'. The retry count restarts
     when the type changes, since each type has its own limit.
     Returns True if saved successfully.
     """
@@ -264,6 +265,7 @@ def _retries_left(entry: dict) -> bool:
     limits = {
         "api_error": MAX_API_RETRIES,
         "parse_error": MAX_PARSE_RETRIES,
+        "page_error": MAX_PAGE_RETRIES,
         "captcha": MAX_CAPTCHA_RETRIES,
     }
     limit = limits.get(entry.get("last_error_type"))
@@ -280,7 +282,7 @@ def _retry_wait(entry: dict) -> timedelta:
 
 def get_retry_listings() -> list[dict]:
     """
-    Return failed listings (CAPTCHA or LLM error) that are due for another attempt:
+    Return failed listings (CAPTCHA, page or LLM error) that are due for another attempt:
     those with retries left whose waiting time has passed.
 
     Each entry is a dict with keys: expose_id, url, source, error_type, retry_count.

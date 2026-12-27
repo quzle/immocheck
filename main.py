@@ -170,6 +170,24 @@ def log_listing_action(
         logger.error(f"Failed to write to log.jsonl: {e}")
 
 
+def page_failed(expose_id: str, url: str, reason: str) -> dict:
+    """Record a page that didn't load or couldn't be read, and retry it later if possible."""
+    track_failure(expose_id, url, "page_error", reason)
+    retry = should_retry(expose_id)
+    if retry:
+        logger.warning(f"[PAGE_RETRY] Listing {expose_id}: will retry later ({reason})")
+    else:
+        logger.error(f"[PAGE_FAIL] Listing {expose_id}: giving up ({reason})")
+        mark_processed(expose_id, "PAGE_FAILED", reason=reason)
+    log_listing_action(expose_id, url, f"PAGE ERROR: {'will retry' if retry else 'gave up'}", "N/A", "N/A", "N/A", reason)
+    return {
+        "processed": not retry,
+        "approved": False,
+        "reason": reason,
+        "expose_id": expose_id,
+    }
+
+
 async def process_listing(listing: dict, profile: str, template: str, browser, context, semaphore, page_semaphore, submission_semaphore) -> dict:
     """
     Process a single listing through the entire pipeline.
@@ -234,14 +252,9 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
     # 2. Load URL with Playwright and extract full listing details
     logger.info(f"[WAIT_LOAD] Listing {expose_id} waiting for page load slot...")
     if not (browser and context):
-        logger.error(f"[ERROR] Listing {expose_id} browser not available")
-        return {
-            "processed": True,
-            "approved": False,
-            "reason": "Browser not available",
-            "expose_id": expose_id,
-        }
+        return page_failed(expose_id, url, "Browser not available")
 
+    page = None
     try:
         # Use page_semaphore to serialize page loading and avoid anti-bot detection
         async with page_semaphore:
@@ -356,13 +369,7 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
         await asyncio.sleep(1)
 
         if not full_listing:
-            logger.error(f"[EXTRACT_FAIL] Listing {expose_id}")
-            return {
-                "processed": True,
-                "approved": False,
-                "reason": "Failed to extract details",
-                "expose_id": expose_id,
-            }
+            return page_failed(expose_id, url, "Failed to extract details")
 
         logger.debug(f"[EXTRACT_OK] Listing {expose_id}")
 
@@ -418,13 +425,12 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
             }
 
     except Exception as e:
-        logger.error(f"[ERROR] Listing {expose_id} page load/parse error: {e}")
-        return {
-            "processed": True,
-            "approved": False,
-            "reason": f"Page parsing error: {e}",
-            "expose_id": expose_id,
-        }
+        if page:
+            try:
+                await page.close()  # don't leave failed tabs open
+            except Exception:
+                pass  # the browser itself is gone
+        return page_failed(expose_id, url, f"Page load/parse error: {e}")
 
     # 4. Evaluate with LLM (now with full listing details from page)
     async with semaphore:
@@ -758,6 +764,18 @@ def send_test_email(snapshot_path: str = None) -> bool:
     return ok
 
 
+async def start_browser():
+    """Launch the browser. Returns (browser, context, closed); `closed` is set if it goes away."""
+    browser, context, page = await launch_browser()
+    closed = asyncio.Event()
+    context.on("close", lambda *_: closed.set())
+    # On macOS the browser runs without a window. Elsewhere it can quit with its
+    # last window, so keep the empty page open.
+    if sys.platform == "darwin":
+        await page.close()
+    return browser, context, closed
+
+
 async def main_loop():
     """Main polling loop."""
     logger.info(f"ImmoCheck started, polling every {POLL_INTERVAL} seconds")
@@ -782,8 +800,7 @@ async def main_loop():
     logger.info(f"Browser mode: {'headless' if PLAYWRIGHT_HEADLESS else 'visible'}")
     try:
         logger.info("Attempting to launch Playwright browser for page loading...")
-        browser, context, page = await launch_browser()
-        await page.close()
+        browser, context, browser_closed = await start_browser()
         logger.info("Browser launched successfully for page loading and detail extraction")
     except Exception as e:
         logger.error(f"Browser launch failed: {e}")
@@ -811,6 +828,10 @@ async def main_loop():
     try:
         while True:
             try:
+                if browser_closed.is_set():
+                    logger.warning("[BROWSER_RESTART] The browser was closed or crashed — starting it again")
+                    browser, context, browser_closed = await start_browser()
+
                 logger.info("=" * 60)
                 logger.info("Polling for new emails...")
 
@@ -850,12 +871,12 @@ async def main_loop():
                         except Exception as e:
                             logger.error(f"Error parsing {source} email: {e}")
 
-                # Also queue listings that hit a CAPTCHA or LLM error and are due for another attempt.
+                # Also queue listings that hit a CAPTCHA, page or LLM error and are due for another attempt.
                 # This is decoupled from emails: once an alert email is marked read it never
                 # comes back, but failed_listings.json persists the retry queue across runs.
                 retries = get_retry_listings()
                 if retries:
-                    logger.info(f"[RETRY_QUEUE] Re-queuing {len(retries)} listing(s) after a CAPTCHA or LLM error")
+                    logger.info(f"[RETRY_QUEUE] Re-queuing {len(retries)} listing(s) after a CAPTCHA, page or LLM error")
                     for retry in retries:
                         if retry['expose_id'] in queued_ids:
                             # Fresh email arrived for this listing; it will be processed from

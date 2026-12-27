@@ -44,12 +44,22 @@ class InsufficientImagesError(Exception):
     pass
 
 
+# The running Playwright driver, so that a relaunch can stop the old one.
+_playwright = None
+
+
 async def launch_browser() -> tuple[Browser, BrowserContext, Page]:
     """
     Launch Chromium browser with anti-detection (stealth) and persistent user profile.
     Returns (browser, context, page) tuple.
     """
-    playwright = await async_playwright().start()
+    global _playwright
+    if _playwright:
+        try:
+            await _playwright.stop()
+        except Exception as e:
+            logger.debug(f"Could not stop the previous Playwright driver: {e}")
+    playwright = _playwright = await async_playwright().start()
 
     # Validate Chrome user data directory
     if not CHROME_USER_DATA_DIR:
@@ -75,7 +85,6 @@ async def launch_browser() -> tuple[Browser, BrowserContext, Page]:
 
     common_context_args = {
         "viewport": {"width": 1280, "height": 720},
-        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
     }
 
     try:
@@ -141,6 +150,7 @@ async def launch_browser() -> tuple[Browser, BrowserContext, Page]:
     except Exception as e:
         logger.error(f"Failed to launch browser: {e}")
         await playwright.stop()
+        _playwright = None
         raise
 
 

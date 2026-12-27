@@ -279,7 +279,7 @@ ImmoCheck - Your personal apartment hunting assistant
         msg.attach(part2)
 
         # Send via Gmail SMTP
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as server:
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=60) as server:
             server.login(sender_email, sender_password)
             server.sendmail(sender_email, recipients, msg.as_string())
 
@@ -346,7 +346,7 @@ def send_captcha_failure_email(expose_id: str, url: str, retry_count: int) -> bo
         msg.attach(MIMEText(text_content, 'plain'))
         msg.attach(MIMEText(html_content, 'html'))
 
-        with smtplib.SMTP_SSL('smtp.gmail.com', 465) as server:
+        with smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=60) as server:
             server.login(sender_email, sender_password)
             server.sendmail(sender_email, recipients, msg.as_string())
 

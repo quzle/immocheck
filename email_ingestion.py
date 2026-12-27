@@ -76,7 +76,7 @@ def fetch_unread_emails() -> list[tuple[email.message.Message, str, str, str]]:
 
     try:
         # Connect to the server
-        mail = imaplib.IMAP4_SSL(config.IMAP_HOST, 993, ssl_context=context)
+        mail = imaplib.IMAP4_SSL(config.IMAP_HOST, 993, ssl_context=context, timeout=60)
 
         # Login
         mail.login(config.IMAP_USER, config.IMAP_PASS)
@@ -130,7 +130,7 @@ def mark_emails_read(uids_by_folder: dict[str, list[str]]) -> None:
         return
     try:
         context = ssl.create_default_context()
-        mail = imaplib.IMAP4_SSL(config.IMAP_HOST, 993, ssl_context=context)
+        mail = imaplib.IMAP4_SSL(config.IMAP_HOST, 993, ssl_context=context, timeout=60)
         mail.login(config.IMAP_USER, config.IMAP_PASS)
         for folder, uids in uids_by_folder.items():
             mail.select(folder)
