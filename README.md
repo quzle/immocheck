@@ -24,24 +24,26 @@ It found me my flat. I don't need it anymore, so here it is. 🍻
 - **🎯 Filters the noise** — an LLM scores every apartment against *your* profile, so you only hear about places actually worth your time.
 - **✍️ Writes like you** — personalized German applications from your own template, tailored to each listing.
 - **🔀 Covers three platforms** — ImmoScout24, WG-Gesucht, and immobilie1.de, all from one Gmail inbox.
-- **🔒 Private and cheap** — runs entirely on your machine with your own API key (Gemini's free tier is plenty), or a fully local LLM via Ollama.
+- **🔒 Private and cheap** — runs on your own machine. Listings and your profile go to the LLM provider you choose (Gemini's free tier is plenty), or stay local with Ollama.
 - **🖐️ Keeps you in control** — the recommended mode drafts each application and emails it to you to review and send yourself. Nothing goes out automatically.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A["📧 Gmail<br/>listing alert"] --> B{"Pre-filter<br/>price · images · keywords"}
+    A["📧 Gmail<br/>listing alert"] --> B{"Pre-filter<br/>keywords"}
     B -->|reject| X["🗑️ Skip"]
     B -->|pass| C["🌐 Scrape the<br/>full listing"]
-    C --> D{"🤖 LLM scores<br/>the fit"}
+    C --> F2{"Check price · size<br/>area · images"}
+    F2 -->|reject| X
+    F2 -->|pass| D{"🤖 LLM checks<br/>and scores the fit"}
     D -->|poor match| X
     D -->|good match| E["✍️ Draft a personal<br/>German application"]
     E --> F["📤 Queue for review<br/>or auto-submit"]
     F --> G["✅ Email you the<br/>listing + draft"]
 ```
 
-Everything runs locally on a loop: it polls Gmail every few minutes, and each new listing
+The bot runs on your machine in a loop: it polls Gmail every few minutes, and each new listing
 flows through the pipeline above on its own. You just read the emails it sends you.
 
 ---
@@ -55,7 +57,7 @@ You'll need **Python 3.10+**, **git**, and a **Gmail account**. Setup is one com
 ```bash
 git clone https://github.com/quzle/immocheck.git
 cd immocheck
-python setup.py
+python setup.py          # if "python" isn't found (macOS, Linux): python3 setup.py
 ```
 
 `setup.py` creates a virtual environment, installs everything (including the Chromium
@@ -101,11 +103,89 @@ only if ImmoScout24 logs you out.
 
 ### 5. First run
 
-Safe defaults mean nothing is submitted automatically, so just start it:
+Safe defaults mean nothing is submitted automatically, so just start it (with the virtual
+environment active, as in step 4):
 
 ```bash
 python main.py
 ```
+
+It keeps running and checks for new alerts every few minutes. Stop it with `Ctrl+C`.
+
+### 6. Create a shortcut *(optional)*
+
+Start ImmoCheck with a double-click instead of the terminal. Launcher files are gitignored,
+so yours stays on your machine.
+
+<details>
+<summary><b>macOS</b></summary>
+
+In the project folder, run:
+
+```bash
+cat > ImmoCheck.command <<'EOF'
+#!/bin/bash
+cd "$(dirname "$0")"
+.venv/bin/python main.py
+EOF
+chmod +x ImmoCheck.command
+```
+
+Double-click `ImmoCheck.command` in Finder to start. To start it from the Desktop,
+right-click the file, choose **Make Alias**, and move the alias there.
+
+</details>
+
+<details>
+<summary><b>Windows</b></summary>
+
+1. In the project folder, create a text file named `ImmoCheck.bat` with this content:
+
+   ```bat
+   @echo off
+   cd /d "%~dp0"
+   .venv\Scripts\python.exe main.py
+   pause
+   ```
+
+2. Right-click it and choose **Send to → Desktop (create shortcut)**. On Windows 11, click
+   **Show more options** first.
+
+If Windows saves the file as `ImmoCheck.bat.txt`, turn on **File name extensions** in
+Explorer's View menu and rename it.
+
+</details>
+
+<details>
+<summary><b>Linux desktop</b></summary>
+
+In the project folder, run:
+
+```bash
+mkdir -p ~/.local/share/applications
+cat > ~/.local/share/applications/immocheck.desktop <<EOF
+[Desktop Entry]
+Type=Application
+Name=ImmoCheck
+Path=$PWD
+Exec="$PWD/.venv/bin/python" main.py
+Terminal=true
+EOF
+```
+
+ImmoCheck then appears in your applications menu. If you move the project folder, run this
+again. To run it all the time without a desktop, see
+[Always-on Linux machine](#always-on-linux-machine).
+
+</details>
+
+To start a [second profile](#multiple-profiles), add its settings file to the launcher:
+
+| System | Change |
+|---|---|
+| macOS | `DOTENV_FILE=.env.profile2 .venv/bin/python main.py` |
+| Windows | Add the line `set DOTENV_FILE=.env.profile2` above the Python line |
+| Linux | Put `env DOTENV_FILE=.env.profile2` directly after `Exec=` |
 
 <details>
 <summary>Prefer to set things up manually, without the wizard?</summary>
@@ -187,7 +267,7 @@ python tools/generate_pending_html.py
 
 ### Browser automation *(experimental)*
 
-Playwright attempts to fill and submit the contact form automatically. This may work intermittently but is frequently interrupted by CAPTCHA. To try it, set `FORCE_EMAIL_FALLBACK=false` in `.env.local`; `PLAYWRIGHT_HEADLESS=false` can help avoid detection.
+Playwright attempts to fill and submit the contact form automatically. This may work intermittently but is frequently interrupted by CAPTCHA. To try it, set `FORCE_EMAIL_FALLBACK=false` in `.env.local`; keep `PLAYWRIGHT_HEADLESS=false`, because ImmoScout24 blocks headless browsers. This mode uses your contact details from `templates/applicant_form.json`.
 
 ---
 
@@ -208,6 +288,10 @@ The wizard sets the common ones for you. To change any setting later, edit `.env
 | `MOVE_IN_LEAD_DAYS` | `0` | Alternative to `MOVE_IN_DATE`: ideal move-in, in days from today (`0` = off) |
 | `RENTER_PROFILE_FILE` | `templates/renter_profile.txt` | Tenant profile to use, e.g. one per `.env` profile |
 | `LLM_PROVIDER` | `gemini` | LLM backend: `anthropic`, `gemini`, or `ollama` |
+| `LLM_MODEL` | `gemini-3.1-flash-lite` | Model to use with Gemini or Anthropic (Ollama uses `OLLAMA_MODEL`) |
+| `NOTIFICATION_RECIPIENTS` | your `IMAP_EMAIL` | Who gets the notification emails (comma-separated) |
+| `NTFY_TOPIC` | *(empty)* | Push notifications via [ntfy.sh](https://ntfy.sh) (empty = off). Choose a name nobody can guess: anyone who knows it can read them |
+| `PLAYWRIGHT_HEADLESS` | `false` | Run the browser without a window. ImmoScout24 blocks this |
 | `FORCE_EMAIL_FALLBACK` | `true` | Skip browser auto-submission; queue + email every application for manual submission |
 | `DRY_RUN` | `true` | Only affects the browser path (`FORCE_EMAIL_FALLBACK=false`): skip the final submit click. Does not disable fallback emails |
 | `ENABLE_TRANSLATION` | `false` | Translate drafted applications to English (requires DeepL key) |
@@ -220,8 +304,8 @@ The wizard sets the common ones for you. To change any setting later, edit `.env
 ```
 setup.py                      One-command setup wizard (venv, deps, config)
 .env.example                  Config template (the wizard writes .env.local from it)
-ImmoCheck.command             Launcher script (macOS)
-ImmoCheck.bat                 Launcher script (Windows)
+main.py                       The bot itself (see Modules below)
+test_login.py                 Log in to ImmoScout24 and save the session
 linux/                        Always-on service for Debian (install.sh, session.sh)
 templates/
   *.example.txt / .json       Templates to copy and fill in (committed)
@@ -232,9 +316,11 @@ templates/
   prompts.json                    LLM evaluation, drafting, and scoring prompts
 data/
   processed_listings.json     Deduplication database (created on first run)
+  failed_listings.json        Listings waiting for another attempt
 outputs/
   logs/                       Session logs (yymmdd-hhmm-immoCheck.log)
   debug_emails/               Raw parsed email HTML
+  submitted/                  Saved copies of approved listings (.mhtml)
   pending_applications.jsonl  Queue of approved applications
   actions.jsonl               Structured log of all listing decisions
 tools/
@@ -251,17 +337,25 @@ tests/
 | Tag | Meaning |
 |---|---|
 | `[SKIP_OLD]` | Alert emails past the age limit, marked as read |
-| `[RETRY_QUEUE]` | Trying a listing again after a CAPTCHA, page or LLM error |
 | `[QUEUE]` | Task queued |
+| `[SKIP]` | Listing already handled |
 | `[LOAD]` | Page load started |
 | `[EXTRACT]` | Extracting listing details |
 | `[EVAL]` | LLM evaluation in progress |
+| `[SCORE]` | Scoring the listing |
 | `[DRAFT]` | Drafting application |
 | `[SUBMIT]` | Submitting application |
-| `[APPROVE]` | Submitted successfully |
-| `[REJECT_FILTER]` | Rejected by blocklist/price/images |
+| `[APPROVE]` | Application emailed to you, or submitted by the browser |
+| `[REJECT_FILTER]` | Rejected by blocked keyword or invalid link |
+| `[REJECT_DEACTIVATED]` | Listing is no longer online |
+| `[REJECT_IMAGES]` / `[REJECT_PRICE]` | Too few photos / over budget |
 | `[REJECT_AREA]` | Rejected by postcode or minimum size |
+| `[REJECT_DURATION]` | WG-Gesucht lease of two years or less |
 | `[REJECT_LLM]` | Rejected by LLM evaluation |
+| `[CAPTCHA]` | Blocked by a CAPTCHA, will retry |
+| `[EVAL_RETRY]` / `[DRAFT_RETRY]` / `[PAGE_RETRY]` | LLM or page error, will retry |
+| `[RETRY_QUEUE]` | Trying a listing again after a CAPTCHA, page or LLM error |
+| `[BROWSER_RESTART]` | The browser was closed or crashed and is being started again |
 | `[ERROR]` | Error — see log for details |
 
 Grep logs by tag:
@@ -279,14 +373,23 @@ Check the log reason tag. Edit `templates/prompts.json` if the LLM criteria are 
 **Bot never processes listings**  
 Verify your credentials — re-run `python setup.py --config-only` to re-enter them, or check `.env.local` directly (`IMAP_EMAIL`, `IMAP_PASSWORD`, API key). Confirm `IMAP_FOLDER` matches the Gmail label name exactly (case-sensitive). Check `outputs/logs/` for errors.
 
+**CAPTCHA when loading a listing**  
+ImmoCheck retries once an hour, up to 5 times, then emails you the listing to check yourself. If it happens a lot, make sure `PLAYWRIGHT_HEADLESS=false` and raise `POLL_INTERVAL`.
+
 **CAPTCHA blocking submission**  
-Use `FORCE_EMAIL_FALLBACK=true`. If you want to try browser automation, set `PLAYWRIGHT_HEADLESS=false`.
+Use `FORCE_EMAIL_FALLBACK=true` and submit the drafted application yourself.
+
+**LLM or page errors**  
+These listings are retried automatically, with growing waits of up to 4 hours. If the LLM keeps failing, check your API key and your provider's usage limits.
+
+**Availability score is always the same**  
+Set `MOVE_IN_DATE` or `MOVE_IN_LEAD_DAYS`; without them the score is neutral.
 
 ---
 
 ## Advanced usage
 
-**Multiple profiles**
+### Multiple profiles
 
 macOS / Linux:
 ```bash
@@ -302,7 +405,10 @@ copy .env.local .env.profile2
 $env:DOTENV_FILE=".env.profile2"; python main.py
 ```
 
-**Always-on Linux machine**
+Use `RENTER_PROFILE_FILE` to give each profile its own tenant details. Profiles share one
+history, so a listing handled by one is skipped by the others. Don't run them at the same time.
+
+### Always-on Linux machine
 
 An old laptop or tablet with 2 GB of RAM is enough. Install Debian without a desktop
 environment, but with the SSH server, then as your normal user (who needs `sudo`):
@@ -310,7 +416,8 @@ environment, but with the SSH server, then as your normal user (who needs `sudo`
 ```bash
 sudo apt install git
 git clone https://github.com/quzle/immocheck.git && cd immocheck
-# copy your .env.local, templates/*.txt and (to keep your history) data/*.json here
+# now copy your .env.local, templates/*.txt and (to keep your history) data/*.json here,
+# or create new ones with: python3 setup.py --config-only
 ./linux/install.sh               # or: ./linux/install.sh .env.profile2
 sudo reboot
 ```
@@ -327,18 +434,22 @@ git pull && ./linux/install.sh && sudo systemctl restart immocheck   # update; r
 
 Don't run it on two machines at once: they would read the same emails.
 
-**Local LLM with Ollama**
+### Local LLM with Ollama
+
 ```bash
 ollama serve && ollama pull qwen3:14b
 ```
 Choose **ollama** as the provider when you run `python setup.py` (or set `LLM_PROVIDER=ollama` in `.env.local`), then `python main.py`. No API key needed.
 
-**Verbose logging**
+### Send the queued applications again
+
+Emails you every application in `outputs/pending_applications.jsonl` once more:
+
 ```bash
-DEBUG=1 python main.py
+python tools/send_pending_emails.py
 ```
 
-**Preview the notification email**
+### Preview the notification email
 
 Send yourself one test notification built from a saved listing snapshot — uses
 the real extraction and email code (only the LLM scores/translation are mocked),
@@ -357,17 +468,20 @@ python main.py --test-email outputs/submitted/is24_168763633.mhtml   # a specifi
 | `main.py` | Entry point and async orchestration loop |
 | `config.py` | Configuration loading and validation |
 | `email_ingestion.py` | Gmail IMAP polling |
-| `email_parser.py` | Parse ImmoScout24 alert emails |
-| `listing_filters.py` | Fast pre-filter (blocklist, price, images) |
-| `page_scraper.py` | Playwright web scraping |
-| `llm_evaluator.py` | LLM evaluation and drafting (3 providers) |
-| `browser.py` | Browser automation |
+| `email_parser.py` | Parse ImmoScout24 and immobilie1.de alert emails |
+| `wg_gesucht_parser.py` | Parse WG-Gesucht alert emails |
+| `listing_filters.py` | Keyword pre-filter; postcode, size and lease checks |
+| `page_scraper.py` | ImmoScout24 scraper |
+| `llm_evaluator.py` | LLM evaluation, scoring and drafting (3 providers) |
+| `browser.py` | Browser launch and form submission |
 | `application_fallback.py` | Fallback queue and email notification |
 | `email_notifications.py` | HTML email construction and delivery |
-| `state.py` | JSON-backed deduplication |
+| `push_notifications.py` | Optional push notifications (ntfy) |
+| `state.py` | Processed listings and retries (JSON files) |
 | `translation.py` | Optional translation (DeepL) |
 | `wg_gesucht_scraper.py` | WG-Gesucht scraper |
 | `immobilie1_scraper.py` | immobilie1.de scraper |
+| `utils.py` | File helpers |
 
 ---
 

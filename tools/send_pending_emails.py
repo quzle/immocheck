@@ -3,7 +3,11 @@
 
 import json
 import logging
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the project folder
+
 from email_notifications import send_application_email
 
 logging.basicConfig(level=logging.INFO)

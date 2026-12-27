@@ -112,6 +112,8 @@ IMAP_IMMOBILIE1_FOLDER = os.getenv('IMAP_IMMOBILIE1_FOLDER', '')  # empty = disa
 
 # Push notifications (ntfy.sh)
 NTFY_TOPIC = os.getenv('NTFY_TOPIC', '')   # e.g. immocheck-xk7q2m9p — leave empty to disable
+if NTFY_TOPIC == 'immocheck-your_unique_topic_here':
+    NTFY_TOPIC = ''  # placeholder from older .env.example files: a topic anyone can read
 NTFY_SERVER = os.getenv('NTFY_SERVER', 'https://ntfy.sh')
 
 # Other settings
