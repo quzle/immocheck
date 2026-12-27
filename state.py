@@ -13,6 +13,13 @@ FAILURES_FILE = "data/failed_listings.json"
 MAX_CAPTCHA_RETRIES = 5
 CAPTCHA_RETRY_INTERVAL_MINUTES = 60
 
+# LLM retry policy: wait 15 min, then 30, 60, ... up to 4 hours between attempts.
+# 10 retries of a service problem cover an outage of about a day.
+MAX_API_RETRIES = 10
+MAX_PARSE_RETRIES = 3
+LLM_RETRY_BASE_MINUTES = 15
+LLM_RETRY_MAX_MINUTES = 240
+
 
 def _load_state() -> dict:
     """Load processed listings from state file."""
@@ -201,7 +208,8 @@ def _save_failures(failures: dict) -> bool:
 def track_failure(expose_id: str, url: str, error_type: str, error_msg: str) -> bool:
     """
     Track a listing failure.
-    error_type: 'api_error' (always retry), 'parse_error' (retry up to 3 times), etc.
+    error_type: 'api_error', 'parse_error' or 'captcha'. The retry count restarts
+    when the type changes, since each type has its own limit.
     Returns True if saved successfully.
     """
     if not expose_id:
@@ -220,6 +228,8 @@ def track_failure(expose_id: str, url: str, error_type: str, error_msg: str) -> 
         }
 
     entry = failures["failures"][expose_id]
+    if entry.get("last_error_type") != error_type:
+        entry["retry_count"] = 0
     entry["last_error_type"] = error_type
     entry["last_error_msg"] = error_msg[:200]  # Truncate long messages
     entry["last_attempt"] = datetime.now().isoformat()
@@ -240,67 +250,55 @@ def track_failure(expose_id: str, url: str, error_type: str, error_msg: str) -> 
     return _save_failures(failures)
 
 
-def should_retry(expose_id: str, max_parse_retries: int = 3) -> bool:
+def should_retry(expose_id: str) -> bool:
     """
-    Check if a failed listing should be retried.
-    - API errors: always retry (forever)
-    - Parse errors: retry up to max_parse_retries times (e.g., 3 = 1 original + 3 retries = 4 attempts total)
-    Returns True if should retry, False if retries exhausted.
+    Check if a listing with a tracked failure should be tried again.
+    Each error type has its own limit; unknown types are not retried.
     """
-    failures = _load_failures()
-    entry = failures["failures"].get(expose_id)
-
-    if not entry:
-        return False
-
-    error_type = entry.get("last_error_type", "unknown")
-    retry_count = entry.get("retry_count", 0)
-
-    if error_type == "api_error":
-        # Always retry API errors (network issues, rate limits, etc.)
-        return True
-    elif error_type == "parse_error":
-        # Retry parse errors up to max_parse_retries times (3 = 3 retries after original attempt)
-        return retry_count <= max_parse_retries
-    elif error_type == "captcha":
-        # CAPTCHA retries are time-spaced and capped; see get_captcha_retry_listings().
-        return retry_count <= MAX_CAPTCHA_RETRIES
-    else:
-        # Unknown error type - don't retry
-        return False
+    entry = _load_failures().get("failures", {}).get(expose_id)
+    return bool(entry) and _retries_left(entry)
 
 
-def get_captcha_retry_listings() -> list[dict]:
+def _retries_left(entry: dict) -> bool:
+    """True if the failure entry is still within the limit for its error type."""
+    limits = {
+        "api_error": MAX_API_RETRIES,
+        "parse_error": MAX_PARSE_RETRIES,
+        "captcha": MAX_CAPTCHA_RETRIES,
+    }
+    limit = limits.get(entry.get("last_error_type"))
+    return limit is not None and entry.get("retry_count", 0) <= limit
+
+
+def _retry_wait(entry: dict) -> timedelta:
+    """How long to wait after the last attempt before trying again."""
+    if entry.get("last_error_type") == "captcha":
+        return timedelta(minutes=CAPTCHA_RETRY_INTERVAL_MINUTES)
+    doublings = max(entry.get("retry_count", 1) - 1, 0)
+    return timedelta(minutes=min(LLM_RETRY_BASE_MINUTES * 2 ** doublings, LLM_RETRY_MAX_MINUTES))
+
+
+def get_retry_listings() -> list[dict]:
     """
-    Return listings stuck on CAPTCHA that are due for another attempt.
+    Return failed listings (CAPTCHA or LLM error) that are due for another attempt:
+    those with retries left whose waiting time has passed.
 
-    A listing is eligible if:
-      - last_error_type == 'captcha'
-      - retry_count <= MAX_CAPTCHA_RETRIES
-      - At least CAPTCHA_RETRY_INTERVAL_MINUTES has passed since last_attempt
-
-    Each entry is a dict with keys: expose_id, url, source, retry_count, last_attempt.
+    Each entry is a dict with keys: expose_id, url, source, error_type, retry_count.
     Decoupled from email state so listings keep getting retried even after their
     triggering alert email has been marked read.
     """
-    failures = _load_failures()
     now = datetime.now()
     eligible: list[dict] = []
 
-    for expose_id, entry in failures.get("failures", {}).items():
-        if entry.get("last_error_type") != "captcha":
-            continue
-        if entry.get("retry_count", 0) > MAX_CAPTCHA_RETRIES:
+    for expose_id, entry in _load_failures().get("failures", {}).items():
+        if not _retries_left(entry):
             continue
 
-        last_attempt_str = entry.get("last_attempt")
-        if last_attempt_str:
-            try:
-                last_attempt = datetime.fromisoformat(last_attempt_str)
-                if now - last_attempt < timedelta(minutes=CAPTCHA_RETRY_INTERVAL_MINUTES):
-                    continue
-            except ValueError:
-                pass  # malformed timestamp — fall through and retry
+        try:
+            if now - datetime.fromisoformat(entry.get("last_attempt", "")) < _retry_wait(entry):
+                continue
+        except ValueError:
+            pass  # missing or malformed timestamp — retry now
 
         # Derive source from the listing-ID prefix written by extract_listing_id().
         if expose_id.startswith("wgg_"):
@@ -314,8 +312,8 @@ def get_captcha_retry_listings() -> list[dict]:
             "expose_id": expose_id,
             "url": entry.get("url", ""),
             "source": source,
+            "error_type": entry.get("last_error_type"),
             "retry_count": entry.get("retry_count", 0),
-            "last_attempt": last_attempt_str,
         })
 
     return eligible

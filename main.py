@@ -19,7 +19,7 @@ from browser import launch_browser, submit_application, InsufficientImagesError,
 from application_fallback import fallback_apply
 from email_notifications import send_application_email, send_captcha_failure_email
 from push_notifications import notify_auto_submitted, notify_manual_required, notify_captcha_failed
-from state import is_processed, mark_processed, extract_listing_id, get_statistics, track_failure, should_retry, clear_failure, get_failure_info, get_captcha_retry_listings, captcha_retries_exhausted, MAX_CAPTCHA_RETRIES
+from state import is_processed, mark_processed, extract_listing_id, get_statistics, track_failure, should_retry, clear_failure, get_failure_info, get_retry_listings, captcha_retries_exhausted, MAX_CAPTCHA_RETRIES
 from utils import load_text_file, ensure_working_file
 from translation import translate_text
 
@@ -199,7 +199,7 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
     # Check if this listing is in the failures file and should be retried
     failure_info = get_failure_info(expose_id)
     if failure_info:
-        if should_retry(expose_id, max_parse_retries=3):
+        if should_retry(expose_id):
             logger.info(f"[RETRY] Listing {expose_id}: retrying after previous {failure_info.get('last_error_type')} error (attempt {failure_info.get('retry_count')})")
         else:
             logger.info(f"[SKIP] Listing {expose_id} already retried max times ({failure_info.get('retry_count')} attempts)")
@@ -443,10 +443,10 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
 
     if llm_decision == 'ERROR':
         error_type = evaluation.get('error_type', 'unknown')
-        if should_retry(expose_id, max_parse_retries=3):
-            # Retryable error - don't mark as processed
-            track_failure(expose_id, url, error_type, llm_reason)
-            logger.warning(f"[EVAL_RETRY] Listing {expose_id} ({error_type}): will retry next run")
+        track_failure(expose_id, url, error_type, llm_reason)
+        if should_retry(expose_id):
+            # Retryable error - don't mark as processed; get_retry_listings() re-queues it
+            logger.warning(f"[EVAL_RETRY] Listing {expose_id} ({error_type}): will retry later")
             log_listing_action(expose_id, url, "PASSED", "ERROR", f"{error_type}: {llm_reason[:100]}", "N/A", f"Will retry ({error_type})")
             return {
                 "processed": False,  # Don't mark as processed, retry next run
@@ -456,16 +456,14 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
             }
         else:
             # Non-retryable error or retries exhausted
-            track_failure(expose_id, url, error_type, llm_reason)
-            failure_info = get_failure_info(expose_id)
-            retry_count = failure_info.get('retry_count', 0)
+            retry_count = get_failure_info(expose_id).get('retry_count', 1) - 1
             logger.error(f"[EVAL_FAIL] Listing {expose_id} ({error_type}, {retry_count} retries): giving up")
             mark_processed(expose_id, "EVAL_FAILED", reason=f"LLM failed after {retry_count} retries ({error_type})")
             log_listing_action(expose_id, url, "PASSED", "ERROR", f"{error_type}: {llm_reason[:100]}", "N/A", f"Failed after {retry_count} retries")
             return {
                 "processed": True,  # Mark as processed to stop retrying
                 "approved": False,
-                "reason": f"LLM failed after {retry_count} attempts",
+                "reason": f"LLM failed after {retry_count} retries",
                 "expose_id": expose_id,
             }
 
@@ -510,10 +508,10 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
     draft_error_type = draft_result.get("error_type")
 
     if draft_error_type:
-        if should_retry(expose_id, max_parse_retries=3):
-            # Retryable error - don't mark as processed
-            track_failure(expose_id, url, draft_error_type, "Draft generation failed")
-            logger.warning(f"[DRAFT_RETRY] Listing {expose_id} ({draft_error_type}): will retry next run")
+        track_failure(expose_id, url, draft_error_type, "Draft generation failed")
+        if should_retry(expose_id):
+            # Retryable error - don't mark as processed; get_retry_listings() re-queues it
+            logger.warning(f"[DRAFT_RETRY] Listing {expose_id} ({draft_error_type}): will retry later")
             log_listing_action(expose_id, url, "PASSED", "APPROVE", llm_reason, "N/A", f"Draft failed ({draft_error_type}), will retry")
             return {
                 "processed": False,  # Don't mark as processed, retry next run
@@ -523,16 +521,14 @@ async def process_listing(listing: dict, profile: str, template: str, browser, c
             }
         else:
             # Non-retryable error or retries exhausted
-            track_failure(expose_id, url, draft_error_type, "Draft generation failed")
-            failure_info = get_failure_info(expose_id)
-            retry_count = failure_info.get('retry_count', 0)
+            retry_count = get_failure_info(expose_id).get('retry_count', 1) - 1
             logger.error(f"[DRAFT_FAIL] Listing {expose_id} ({draft_error_type}, {retry_count} retries): giving up")
             mark_processed(expose_id, "DRAFT_FAILED")
             log_listing_action(expose_id, url, "PASSED", "APPROVE", llm_reason, "FAILED", f"Draft failed after {retry_count} retries")
             return {
                 "processed": True,  # Mark as processed to stop retrying
                 "approved": False,
-                "reason": f"Draft failed after {retry_count} attempts",
+                "reason": f"Draft failed after {retry_count} retries",
                 "expose_id": expose_id,
             }
 
@@ -826,7 +822,7 @@ async def main_loop():
                 # Collect all listing processing tasks and email UIDs.
                 # queued_ids tracks expose_ids already scheduled this cycle to avoid
                 # processing the same listing twice when it appears in both an email
-                # and the CAPTCHA retry queue simultaneously.
+                # and the retry queue simultaneously.
                 processing_tasks = []
                 queued_ids: set[str] = set()
                 uids_by_folder: dict[str, list[str]] = {}
@@ -854,17 +850,17 @@ async def main_loop():
                         except Exception as e:
                             logger.error(f"Error parsing {source} email: {e}")
 
-                # Also queue listings stuck on CAPTCHA that are due for another attempt.
+                # Also queue listings that hit a CAPTCHA or LLM error and are due for another attempt.
                 # This is decoupled from emails: once an alert email is marked read it never
                 # comes back, but failed_listings.json persists the retry queue across runs.
-                captcha_retries = get_captcha_retry_listings()
-                if captcha_retries:
-                    logger.info(f"[CAPTCHA_QUEUE] Re-queuing {len(captcha_retries)} listing(s) stuck on CAPTCHA")
-                    for retry in captcha_retries:
+                retries = get_retry_listings()
+                if retries:
+                    logger.info(f"[RETRY_QUEUE] Re-queuing {len(retries)} listing(s) after a CAPTCHA or LLM error")
+                    for retry in retries:
                         if retry['expose_id'] in queued_ids:
                             # Fresh email arrived for this listing; it will be processed from
                             # email instead. Clear the failure so retry_count doesn't drift.
-                            logger.info(f"[CAPTCHA_SKIP_DUP] {retry['expose_id']} already queued from email this cycle — skipping retry-queue duplicate")
+                            logger.info(f"[SKIP_DUP] {retry['expose_id']} already queued from email this cycle — skipping retry-queue duplicate")
                             continue
                         queued_ids.add(retry['expose_id'])
                         retry_listing = {
@@ -872,7 +868,7 @@ async def main_loop():
                             'source': retry['source'],
                             '_from_retry_queue': True,
                         }
-                        logger.info(f"[CAPTCHA_RETRY] {retry['expose_id']} (attempt {retry['retry_count'] + 1}/{MAX_CAPTCHA_RETRIES + 1})")
+                        logger.info(f"[RETRY_QUEUE] {retry['expose_id']} ({retry['error_type']}, attempt {retry['retry_count'] + 1})")
                         task = process_listing(retry_listing, profile, template, browser, context, semaphore, page_semaphore, submission_semaphore)
                         processing_tasks.append(task)
 
@@ -891,7 +887,7 @@ async def main_loop():
                 if uids_by_folder:
                     mark_emails_read(uids_by_folder)
 
-                if emails or captcha_retries:
+                if emails or retries:
                     stats_after = get_statistics()
                     logger.info(
                         f"Poll complete. Total: {stats_after['total_processed']} "

@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 from datetime import datetime, date, timedelta
-from config import LLM_API_KEY, LLM_PROVIDER, MOCK_LLM, MAX_WARMMIETE, LLM_MODEL, OFFICE_LOCATION, TRANSIT_LINES, MOVE_IN_LEAD_DAYS
+from config import LLM_API_KEY, LLM_PROVIDER, MOCK_LLM, MAX_WARMMIETE, LLM_MODEL, OFFICE_LOCATION, TRANSIT_LINES, MOVE_IN_DATE, MOVE_IN_LEAD_DAYS
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +45,24 @@ def _should_use_mock() -> bool:
 USE_MOCK_LLM = _should_use_mock()
 
 
+# Signs of a temporary service problem, as opposed to an unusable response.
+_API_ERROR_HINTS = (
+    "connect", "timeout", "timed out", "deadline", "rate limit", "quota", "exhausted",
+    "overloaded", "unavailable", "network", "api", "429", "500", "502", "503", "504", "529",
+)
+
+
+def _classify_error(error: Exception) -> str:
+    """Return "api_error" for service problems, else "parse_error"."""
+    text = f"{type(error).__name__} {error}".lower()
+    return "api_error" if any(hint in text for hint in _API_ERROR_HINTS) else "parse_error"
+
+
 def evaluate_listing(listing: dict, profile: str) -> dict:
     """
     Send listing description and renter profile to LLM for evaluation.
     Returns {"decision": "APPROVE"|"REJECT"|"ERROR", "reason": str, "error_type": str|None}
-    error_type: "api_error" (always retry), "parse_error" (retry up to 3x), or None for normal decisions
+    error_type: "api_error" or "parse_error" (both retried, see state.py), or None for normal decisions
     """
     if USE_MOCK_LLM:
         return _evaluate_mock(listing, profile)
@@ -82,14 +95,8 @@ def evaluate_listing(listing: dict, profile: str) -> dict:
             logger.error(f"Unsupported LLM provider: {LLM_PROVIDER}")
             return {"decision": "REJECT", "reason": f"Unsupported LLM provider: {LLM_PROVIDER}", "error_type": None}
     except Exception as e:
-        error_msg = str(e).lower()
-        # Classify error type
-        if any(x in error_msg for x in ["connection", "timeout", "rate limit", "503", "502", "api", "network"]):
-            error_type = "api_error"
-            logger.error(f"[LLM_ERROR_API] Evaluation failed (retryable): {e}")
-        else:
-            error_type = "parse_error"
-            logger.error(f"[LLM_ERROR_PARSE] Evaluation failed: {e}")
+        error_type = _classify_error(e)
+        logger.error(f"[LLM_ERROR] Evaluation failed ({error_type}): {e}")
         return {"decision": "ERROR", "reason": f"LLM error: {str(e)}", "error_type": error_type}
 
 
@@ -159,13 +166,9 @@ def _evaluate_with_ollama(system_prompt: str, user_message: str) -> dict:
         logger.debug(f"[LLM_RESP_DETAIL] Response: {response_text[:300]}...")
         return _parse_llm_response(response_text)
     except Exception as e:
-        error_msg = str(e)
-        if "Failed to connect" in error_msg or "connection" in error_msg.lower():
+        if "connect" in str(e).lower():
             logger.error(f"[LLM_ERROR] Cannot connect to Ollama at {OLLAMA_HOST}. Start it with: ollama serve")
-            return {"decision": "REJECT", "reason": f"Ollama not running at {OLLAMA_HOST}. Start with: ollama serve"}
-        else:
-            logger.error(f"[LLM_ERROR] Ollama evaluation failed: {e}")
-            return {"decision": "REJECT", "reason": f"Ollama error: {error_msg}"}
+        raise  # evaluate_listing reports it as a retryable error
 
 
 def _parse_llm_response(response_text: str) -> dict:
@@ -188,7 +191,7 @@ def _parse_llm_response(response_text: str) -> dict:
         return {"decision": decision, "reason": reason}
     except json.JSONDecodeError:
         logger.error(f"[LLM_PARSE_ERROR] Failed to parse LLM response as JSON: {response_text[:200]}")
-        return {"decision": "REJECT", "reason": "LLM response parsing error"}
+        return {"decision": "ERROR", "reason": "LLM response was not valid JSON", "error_type": "parse_error"}
 
 
 def _evaluate_mock(listing: dict, profile: str) -> dict:
@@ -213,7 +216,7 @@ def draft_application(listing: dict, profile: str, template: str) -> dict:
     """
     Generate a personalized German application message for an approved listing.
     Returns {"message": str, "error_type": str|None}
-    error_type: "api_error" (always retry), "parse_error" (retry up to 3x), or None on success
+    error_type: "api_error" or "parse_error" (both retried, see state.py), or None on success
     """
     if USE_MOCK_LLM:
         return {"message": _draft_mock(listing, profile, template), "error_type": None}
@@ -259,16 +262,13 @@ Listing URL: {url}"""
             logger.error(f"Unsupported LLM provider: {LLM_PROVIDER}")
             return {"message": "", "error_type": None}
 
-        return {"message": message.strip(), "error_type": None}
+        message = message.strip()
+        if not message:
+            raise ValueError("LLM returned an empty draft")
+        return {"message": message, "error_type": None}
     except Exception as e:
-        error_msg = str(e).lower()
-        # Classify error type
-        if any(x in error_msg for x in ["connection", "timeout", "rate limit", "503", "502", "api", "network"]):
-            error_type = "api_error"
-            logger.error(f"[LLM_ERROR_API] Drafting failed (retryable): {e}")
-        else:
-            error_type = "parse_error"
-            logger.error(f"[LLM_ERROR_PARSE] Drafting failed: {e}")
+        error_type = _classify_error(e)
+        logger.error(f"[LLM_ERROR] Drafting failed ({error_type}): {e}")
         return {"message": "", "error_type": error_type}
 
 
@@ -337,12 +337,9 @@ def _draft_with_ollama(system_prompt: str, user_message: str) -> str:
         logger.debug(f"[LLM_RESP_DETAIL] Response: {response_text[:300]}...")
         return response_text
     except Exception as e:
-        error_msg = str(e)
-        if "Failed to connect" in error_msg or "connection" in error_msg.lower():
+        if "connect" in str(e).lower():
             logger.error(f"[LLM_ERROR] Cannot connect to Ollama at {OLLAMA_HOST}. Start it with: ollama serve")
-        else:
-            logger.error(f"[LLM_ERROR] Ollama drafting failed: {e}")
-        return ""
+        raise  # draft_application reports it as a retryable error
 
 
 def _draft_mock(listing: dict, profile: str, template: str) -> str:
@@ -395,21 +392,23 @@ Mit freundlichen Grüßen,
 
 # ============ SCORING FUNCTIONS ============
 
-_LEASE_END = date(2026, 8, 31)
-_OPTIMAL_DATE = date(2026, 8, 17)   # 14 days before lease end
-
-
-def _optimal_date() -> date:
-    """Ideal move-in date: a rolling date if MOVE_IN_LEAD_DAYS is set, else the fixed one."""
+def _optimal_date() -> date | None:
+    """Ideal move-in date from MOVE_IN_DATE or MOVE_IN_LEAD_DAYS, or None if neither is set."""
+    if MOVE_IN_DATE:
+        return MOVE_IN_DATE
     if MOVE_IN_LEAD_DAYS > 0:
         return date.today() + timedelta(days=MOVE_IN_LEAD_DAYS)
-    return _OPTIMAL_DATE
+    return None
 
 
 def _score_availability(availability_str: str) -> tuple[float, str]:
     """Score 0-5 based on how close the start date is to the optimal move-in date."""
     if not availability_str:
         return 2.5, "No date provided"
+
+    optimal = _optimal_date()
+    if optimal is None:
+        return 2.5, f"Available {availability_str} — no move-in date configured"
 
     raw = availability_str.split(' - ')[0].strip()  # Handle "DD.MM.YYYY - DD.MM.YYYY"
 
@@ -425,7 +424,7 @@ def _score_availability(availability_str: str) -> tuple[float, str]:
         else:
             return 2.5, f"Unparseable date: {raw}"
 
-    days_from_optimal = (avail - _optimal_date()).days
+    days_from_optimal = (avail - optimal).days
     abs_days = abs(days_from_optimal)
 
     if abs_days <= 7:

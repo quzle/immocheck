@@ -1,4 +1,5 @@
 import os
+from datetime import date
 from dotenv import load_dotenv
 
 # Load config from .env.local (copied from .env.example) or a custom DOTENV_FILE.
@@ -9,6 +10,17 @@ load_dotenv(os.getenv('DOTENV_FILE', '.env.local'), override=True)
 def _int_env(name: str, default: int) -> int:
     """Read an integer setting. A missing or empty value means the default."""
     return int(os.getenv(name, '').strip() or default)
+
+
+def _date_env(name: str) -> date | None:
+    """Read a YYYY-MM-DD date setting. A missing or empty value means None."""
+    value = os.getenv(name, '').strip()
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a date like 2030-01-31, not '{value}'") from None
 
 
 # IMAP Settings
@@ -77,7 +89,9 @@ MIN_SIZE_SQM = _int_env('MIN_SIZE_SQM', 0)
 # processed (0 = no age limit).
 EMAIL_MAX_AGE_DAYS = _int_env('EMAIL_MAX_AGE_DAYS', 14)
 
-# Ideal move-in, counted in days from today (0 = use the fixed date in llm_evaluator.py).
+# Ideal move-in, for the availability score: a fixed date, or a number of days from
+# today. The fixed date wins if both are set; with neither, the score is neutral.
+MOVE_IN_DATE = _date_env('MOVE_IN_DATE')
 MOVE_IN_LEAD_DAYS = _int_env('MOVE_IN_LEAD_DAYS', 0)
 
 # Tenant profile used for evaluation and drafting.

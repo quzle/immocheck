@@ -204,7 +204,8 @@ The wizard sets the common ones for you. To change any setting later, edit `.env
 | `EMAIL_MAX_AGE_DAYS` | `14` | Unread alert emails older than this many days are marked as read and never processed (`0` = no limit) |
 | `ALLOWED_POSTCODES` | *(empty)* | Comma-separated postcodes; listings elsewhere are rejected (empty = off) |
 | `MIN_SIZE_SQM` | `0` | Minimum living area in m² (`0` = off) |
-| `MOVE_IN_LEAD_DAYS` | `0` | Ideal move-in date, in days from today, for the availability score (`0` = the fixed date in `llm_evaluator.py`) |
+| `MOVE_IN_DATE` | *(empty)* | Ideal move-in date (`YYYY-MM-DD`), for the availability score |
+| `MOVE_IN_LEAD_DAYS` | `0` | Alternative to `MOVE_IN_DATE`: ideal move-in, in days from today (`0` = off) |
 | `RENTER_PROFILE_FILE` | `templates/renter_profile.txt` | Tenant profile to use, e.g. one per `.env` profile |
 | `LLM_PROVIDER` | `gemini` | LLM backend: `anthropic`, `gemini`, or `ollama` |
 | `FORCE_EMAIL_FALLBACK` | `true` | Skip browser auto-submission; queue + email every application for manual submission |
@@ -249,6 +250,7 @@ tests/
 | Tag | Meaning |
 |---|---|
 | `[SKIP_OLD]` | Alert emails past the age limit, marked as read |
+| `[RETRY_QUEUE]` | Trying a listing again after a CAPTCHA or LLM error |
 | `[QUEUE]` | Task queued |
 | `[LOAD]` | Page load started |
 | `[EXTRACT]` | Extracting listing details |
